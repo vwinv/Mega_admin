@@ -1,452 +1,893 @@
+// MEGA Central — schéma cœur (Phase 0)
+// Provider local : SQLite pour démarrer sans infra.
+// Production cible : PostgreSQL (voir docs/04-architecture-technique.md).
+
 generator client {
-  provider = "prisma-client"
+  provider = "prisma-client-js"
   output   = "../src/generated/prisma"
 }
 
 datasource db {
-  provider = "postgresql"
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
 }
 
-enum Role {
-  ADMIN
-  CEO
-  COMPTABLE
-  VALIDATEUR
-  LECTURE_SEULE
+enum UserType {
+  HUMAN
+  SERVICE
+}
+
+enum UserStatus {
+  ACTIVE
+  INVITED
+  SUSPENDED
+  DISABLED
+}
+
+model Organization {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  users User[]
 }
 
 model User {
-  id           String   @id @default(cuid())
-  identifiant  String   @unique
-  nom          String
-  email        String?  @unique
-  googleId     String?  @unique
-  passwordHash String?
-  role         Role     @default(COMPTABLE)
-  actif        Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
-  signature    UserSignature?
+  id             String     @id @default(cuid())
+  organizationId String
+  email          String     @unique
+  passwordHash   String?
+  firstName      String
+  lastName       String
+  type           UserType   @default(HUMAN)
+  status         UserStatus @default(ACTIVE)
+  lastLoginAt    DateTime?
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  roles        UserRole[]
+  auditLogs    AuditLog[]
+  managedProjects Project[]       @relation("ProjectManager")
+  projectMemberships ProjectMember[]
+  assignedTasks   ProjectTask[]
+
+  @@index([organizationId])
+  @@index([status])
 }
 
-model UserSignature {
-  id        String   @id @default(cuid())
-  userId    String   @unique
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  imageData String
-  type      String   @default("DRAWN")
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+model Role {
+  id          String   @id @default(cuid())
+  code        String   @unique
+  name        String
+  description String?
+  isSystem    Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  users       UserRole[]
+  permissions RolePermission[]
 }
 
-model SignatureDemande {
-  id             String    @id @default(cuid())
-  titre          String
-  statut         String    @default("EN_ATTENTE")
-  sourceType     String
-  sourceId       String
-  montant        Int       @default(0)
-  demandeParId   String?
-  demandeParNom  String?
-  signataireId   String?
-  signataireNom  String?
-  signeAt        DateTime?
-  signatureImage String?
-  motifRefus     String?
-  hashContenu    String?
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+model Permission {
+  id          String   @id @default(cuid())
+  code        String   @unique // ex: clients:consulter
+  resource    String
+  action      String
+  description String?
+  createdAt   DateTime @default(now())
 
-  @@unique([sourceType, sourceId])
-  @@index([statut])
-  @@index([signataireId])
+  roles RolePermission[]
+
+  @@index([resource])
 }
 
-/** Demande de signature sur un document interne (PDF, Word, etc.) */
-model SignatureEnvelope {
-  id               String                @id @default(cuid())
-  titre            String
-  objet            String?
-  message          String?
-  statut           String                @default("BROUILLON")
-  ordreObligatoire Boolean               @default(true)
-  rappelFrequence  String                @default("HEBDO")
-  createurId       String?
-  createurNom      String
-  fichierNom       String
-  fichierMime      String?
-  fichierChemin    String
-  fichierContenu   Bytes?
-  fichierTaille    Int?
-  /** PDF certifié pré-généré (évite rebuild + qpdf à chaque téléchargement). */
-  fichierSigneNom     String?
-  fichierSigneChemin  String?
-  fichierSigneContenu Bytes?
-  fichierSigneTaille  Int?
-  fichierSigneAt      DateTime?
-  envoyeAt         DateTime?
-  completeAt       DateTime?
-  /** Soft-delete : corbeille (null = actif). Purge auto après 30 jours. */
-  deletedAt        DateTime?
-  createdAt        DateTime              @default(now())
-  updatedAt        DateTime              @updatedAt
-  destinataires    SignatureDestinataire[]
-  champs           SignatureChamp[]
+model UserRole {
+  userId     String
+  roleId     String
+  assignedAt DateTime @default(now())
 
-  @@index([statut])
-  @@index([createurId])
-  @@index([createdAt])
-  @@index([deletedAt])
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
 }
 
-model SignatureDestinataire {
-  id             String             @id @default(cuid())
-  envelopeId     String
-  envelope       SignatureEnvelope  @relation(fields: [envelopeId], references: [id], onDelete: Cascade)
-  ordre          Int
-  email          String
-  nom            String
-  role           String             @default("SIGNATAIRE")
-  statut         String             @default("EN_ATTENTE")
-  /** Jeton unique pour lien public Review and sign */
-  accessToken    String?            @unique
-  userId         String?
-  signatureImage String?
-  signeAt        DateTime?
-  motifRefus     String?
-  /** Dernier envoi réussi du lien (null = pas encore envoyé pour ce tour). */
-  inviteSentAt   DateTime?
-  createdAt      DateTime           @default(now())
-  updatedAt      DateTime           @updatedAt
-  champs         SignatureChamp[]
+model RolePermission {
+  roleId       String
+  permissionId String
 
-  @@index([envelopeId])
-  @@index([email])
-  @@index([userId])
-  @@index([statut])
-}
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
 
-model SignatureChamp {
-  id             String                @id @default(cuid())
-  envelopeId     String
-  envelope       SignatureEnvelope     @relation(fields: [envelopeId], references: [id], onDelete: Cascade)
-  destinataireId String?
-  destinataire   SignatureDestinataire? @relation(fields: [destinataireId], references: [id], onDelete: SetNull)
-  type           String                @default("SIGNATURE")
-  page           Int                   @default(1)
-  posX           Float                 @default(0.1)
-  posY           Float                 @default(0.8)
-  largeur        Float                 @default(0.25)
-  hauteur        Float                 @default(0.08)
-  valeur         String?
-  createdAt      DateTime              @default(now())
-
-  @@index([envelopeId])
-  @@index([destinataireId])
-}
-
-model Categorie {
-  id               String            @id @default(cuid())
-  nom              String            @unique
-  sens             String
-  codeCompte       String
-  intituleCompte   String
-  operations       Operation[]
-  operationsCaisse OperationCaisse[]
-  budgetLignes     BudgetLigne[]
-}
-
-model CodeBudgetaire {
-  id               String            @id @default(cuid())
-  code             String            @unique
-  beneficiaire     String
-  enveloppe        Int               @default(0)
-  operations       Operation[]
-  operationsCaisse OperationCaisse[]
-}
-
-model Operation {
-  id               String          @id @default(cuid())
-  date             DateTime?
-  numeroPiece      String?
-  libelle          String
-  categorieId      String
-  categorie        Categorie       @relation(fields: [categorieId], references: [id])
-  codeBudgetaireId String?
-  codeBudgetaire   CodeBudgetaire? @relation(fields: [codeBudgetaireId], references: [id])
-  factureId        String?
-  facture          Facture?        @relation(fields: [factureId], references: [id], onDelete: SetNull)
-  modePaiement     String?
-  entree           Int?
-  sortie           Int?
-  /** 0 = hors TVA ; ex. 0.18 = TVA 18 % (montant saisi = TTC) */
-  tauxTVA          Float           @default(0)
-  observations     String?
-  validePar        String?
-  statutApprobation String   @default("APPROUVE")
-  demandePar       String?
-  demandeAt        DateTime?
-  approuvePar      String?
-  approuveAt       DateTime?
-  motifRefus       String?
-  /** Reçu seul : n'impacte pas la trésorerie (paiement antérieur au site) */
-  historique       Boolean         @default(false)
-  /** Partie de la dette abandonnée / remise lors de ce paiement (hors trésorerie) */
-  montantRemis     Int             @default(0)
-  /** Libellé affiché sur le reçu pour la remise (ex. abandon de créance) */
-  remisMotif       String?
-  createdAt        DateTime        @default(now())
-  updatedAt        DateTime        @updatedAt
-  piecesComptables PieceComptable[]
-  /** Miroir petite caisse quand modePaiement = Cash */
-  caisseMiroir     OperationCaisse?
-
-  @@index([date])
-  @@index([categorieId])
-  @@index([statutApprobation])
-  @@index([factureId])
-  @@index([numeroPiece])
-  @@index([modePaiement])
-  @@index([historique])
-}
-
-model OperationCaisse {
-  id               String          @id @default(cuid())
-  date             DateTime?
-  numeroPiece      String?
-  libelle          String
-  categorieId      String
-  categorie        Categorie       @relation(fields: [categorieId], references: [id])
-  codeBudgetaireId String?
-  codeBudgetaire   CodeBudgetaire? @relation(fields: [codeBudgetaireId], references: [id])
-  /** Lien vers l'écriture journal Cash (synchro bi-directionnelle) */
-  operationId      String?         @unique
-  operation        Operation?      @relation(fields: [operationId], references: [id], onDelete: Cascade)
-  entree           Int?
-  sortie           Int?
-  observations     String?
-  validePar        String?
-  statutApprobation String   @default("APPROUVE")
-  demandePar       String?
-  demandeAt        DateTime?
-  approuvePar      String?
-  approuveAt       DateTime?
-  motifRefus       String?
-  createdAt        DateTime        @default(now())
-  updatedAt        DateTime        @updatedAt
-  piecesComptables PieceComptable[]
-
-  @@index([date])
-  @@index([categorieId])
-  @@index([statutApprobation])
-  @@index([numeroPiece])
-}
-
-model Parametre {
-  id                    Int    @id @default(1)
-  entreprise            String
-  devise                String @default("FCFA")
-  annee                 Int
-  soldeInitialBanque    Int
-  soldeInitialCaisse    Int
-  plafondCaisse         Int    @default(300000)
-  seuilDoubleValidation Int    @default(500000)
-  tauxTVA               Float  @default(0.18)
-  emailContact          String @default("contact@mega-sn.com")
-  telephoneContact      String @default("78 450 40 52")
-}
-
-model ClientFacturation {
-  id        String    @id @default(cuid())
-  nom       String
-  email     String?
-  telephone String?
-  adresse   String?
-  devis     Devis[]
-  factures  Facture[]
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
-}
-
-model Devis {
-  id            String       @id @default(cuid())
-  numero        String       @unique
-  titre         String
-  date          DateTime
-  clientId      String
-  client        ClientFacturation @relation(fields: [clientId], references: [id])
-  statut        String       @default("BROUILLON")
-  lignes        DevisLigne[]
-  facture       Facture?
-  reliquat      Int          @default(0)
-  reliquatLabel String       @default("Reliquat")
-  /** Remise fixe en FCFA (ignorée si remisePourcent > 0) */
-  remiseMontant Int          @default(0)
-  /** Remise en fraction (0.1 = 10 %) ; prioritaire sur remiseMontant */
-  remisePourcent Float       @default(0)
-  /** 0 = sans TVA ; ex. 0.18 = TVA 18 % */
-  tauxTVA       Float        @default(0)
-  notes         String?
-  createdAt     DateTime     @default(now())
-  updatedAt     DateTime     @updatedAt
-
-  @@index([clientId])
-  @@index([date])
-}
-
-model DevisLigne {
-  id          String  @id @default(cuid())
-  devisId     String
-  devis       Devis   @relation(fields: [devisId], references: [id], onDelete: Cascade)
-  ordre       Int
-  designation String
-  details     String?
-  duree       String?
-  prix        Int
-  styleAccent Boolean @default(false)
-}
-
-model Facture {
-  id            String       @id @default(cuid())
-  numero        String       @unique
-  titre         String?
-  date          DateTime
-  clientId      String
-  client        ClientFacturation @relation(fields: [clientId], references: [id])
-  devisId       String?      @unique
-  devis         Devis?       @relation(fields: [devisId], references: [id])
-  /** Facture précédente dont le reliquat est reporté (chaîne / dossier client) */
-  factureOrigineId String?
-  factureOrigine   Facture?  @relation("FactureSuite", fields: [factureOrigineId], references: [id], onDelete: SetNull)
-  facturesSuivantes Facture[] @relation("FactureSuite")
-  statut        String       @default("BROUILLON")
-  lignes        FactureLigne[]
-  reliquat      Int          @default(0)
-  reliquatLabel String       @default("Reliquat")
-  /** Remise fixe en FCFA (ignorée si remisePourcent > 0) */
-  remiseMontant Int          @default(0)
-  /** Remise en fraction (0.1 = 10 %) ; prioritaire sur remiseMontant */
-  remisePourcent Float       @default(0)
-  tauxTVA       Float        @default(0.18)
-  montantPaye   Int          @default(0)
-  datePaiement  DateTime?
-  operationId   String?
-  statutApprobation String   @default("APPROUVE")
-  demandePar    String?
-  demandeAt     DateTime?
-  approuvePar   String?
-  approuveAt    DateTime?
-  motifRefus    String?
-  notes         String?
-  createdAt     DateTime     @default(now())
-  updatedAt     DateTime     @updatedAt
-  operations    Operation[]
-  piecesComptables PieceComptable[]
-
-  @@index([clientId])
-  @@index([date])
-  @@index([statut])
-  @@index([statutApprobation])
-  @@index([factureOrigineId])
-}
-
-model FactureLigne {
-  id          String  @id @default(cuid())
-  factureId   String
-  facture     Facture @relation(fields: [factureId], references: [id], onDelete: Cascade)
-  ordre       Int
-  designation String
-  details     String?
-  prix        Int
-  styleAccent Boolean @default(false)
-}
-
-model EcheanceImpot {
-  id           String    @id @default(cuid())
-  echeance     DateTime
-  impot        String
-  periode      String
-  montantDu    Int
-  datePaiement DateTime?
-  statut       String
-}
-
-model BudgetLigne {
-  id          String    @id @default(cuid())
-  categorieId String
-  categorie   Categorie @relation(fields: [categorieId], references: [id])
-  mois        Int
-  montant     Int       @default(0)
-
-  @@unique([categorieId, mois])
-}
-
-model RapprochementBancaire {
-  id          String @id @default(cuid())
-  annee       Int
-  mois        Int
-  soldeReleve Int
-
-  @@unique([annee, mois])
-}
-
-model ChecklistItem {
-  id      String @id @default(cuid())
-  annee   Int
-  mois    Int
-  tacheId Int
-  statut  String @default("À faire")
-
-  @@unique([annee, mois, tacheId])
-}
-
-model TvaDeclaration {
-  id            String @id @default(cuid())
-  annee         Int
-  mois          Int
-  collectee     Int    @default(0)
-  deductible    Int    @default(0)
-  creditReporte Int    @default(0)
-
-  @@unique([annee, mois])
+  @@id([roleId, permissionId])
 }
 
 model AuditLog {
-  id        String   @id @default(cuid())
-  userId    String?
-  userNom   String
-  action    String
-  entity    String
-  entityId  String?
-  details   String?
-  createdAt DateTime @default(now())
+  id         String   @id @default(cuid())
+  actorId    String?
+  action     String
+  resource   String?
+  resourceId String?
+  metadata   String? // JSON stringifié (SQLite)
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([actorId])
+  @@index([action])
+  @@index([createdAt])
+}
+
+enum TreasuryDirection {
+  IN
+  OUT
+}
+
+/// Mouvements de trésorerie Central (hors apps connectées).
+model TreasuryMovement {
+  id          String            @id @default(cuid())
+  direction   TreasuryDirection
+  amount      Float
+  currency    String            @default("FCFA")
+  label       String
+  category    String?
+  source      String? // ex: manuel, facture, depenses
+  occurredAt  DateTime          @default(now())
+  createdAt   DateTime          @default(now())
+
+  @@index([direction])
+  @@index([occurredAt])
+}
+
+enum DisbursementStatus {
+  DRAFT
+  PENDING
+  APPROVED
+  REJECTED
+  INVALIDATED
+  PAID
+}
+
+model DisbursementRequest {
+  id          String              @id @default(cuid())
+  title       String
+  amount      Float
+  currency    String              @default("FCFA")
+  requester   String
+  status      DisbursementStatus  @default(PENDING)
+  reason      String?
+  decidedAt   DateTime?
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+
+  @@index([status])
+  @@index([createdAt])
+}
+
+enum JobApplicationStatus {
+  NEW
+  REVIEWING
+  INTERVIEW
+  OFFER
+  HIRED
+  REJECTED
+  ARCHIVED
+}
+
+enum JobOfferKind {
+  JOB // Poste salarié / freelance
+  REFERRER // Apporteur d'affaires
+}
+
+enum JobOfferStatus {
+  DRAFT
+  PUBLISHED
+  CLOSED
+}
+
+/// Offre carrière publiée (consommée par mega-sn.com)
+model JobOffer {
+  id           String         @id @default(cuid())
+  slug         String         @unique
+  title        String
+  kind         JobOfferKind   @default(JOB)
+  status       JobOfferStatus @default(DRAFT)
+  department   String?
+  location     String?
+  contractType String?
+  excerpt      String?
+  description  String
+  requirements String?
+  publishedAt  DateTime?
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @default(now()) @updatedAt
+
+  applications JobApplication[]
+
+  @@index([status])
+  @@index([kind])
+}
+
+model JobApplication {
+  id          String               @id @default(cuid())
+  offerId     String?
+  referrerId  String?
+  fullName    String
+  email       String
+  phone       String?
+  position    String
+  message     String?
+  cvUrl       String?
+  linkedinUrl String?
+  source      String?
+  status      JobApplicationStatus @default(NEW)
+  notes       String?
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @default(now()) @updatedAt
+
+  offer    JobOffer? @relation(fields: [offerId], references: [id], onDelete: SetNull)
+  referrer Referrer? @relation(fields: [referrerId], references: [id], onDelete: SetNull)
 
   @@index([createdAt])
-  @@index([entity])
+  @@index([status])
+  @@index([email])
+  @@index([offerId])
+  @@index([referrerId])
+}
+
+model InboundEmail {
+  id          String    @id @default(cuid())
+  fromName    String?
+  fromEmail   String
+  subject     String
+  preview     String?
+  receivedAt  DateTime  @default(now())
+  openedAt    DateTime?
+
+  @@index([openedAt])
+  @@index([receivedAt])
+}
+
+enum ClientType {
+  COMPANY
+  INDIVIDUAL
+}
+
+enum ClientStatus {
+  ACTIVE
+  INACTIVE
+  ARCHIVED
+}
+
+model Client {
+  id          String       @id @default(cuid())
+  name        String
+  legalName   String?
+  type        ClientType   @default(COMPANY)
+  status      ClientStatus @default(ACTIVE)
+  email       String?
+  phone       String?
+  website     String?
+  taxId       String? // NINEA / RCCM / etc.
+  address     String?
+  city        String?
+  country     String       @default("Sénégal")
+  notes       String?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  contacts  ClientContact[]
+  contracts Contract[]
+  quotes    Quote[]
+  invoices  Invoice[]
+  documents GedDocument[]
+  projects  Project[]
+
+  @@index([name])
+  @@index([status])
+  @@index([type])
+  @@index([email])
+}
+
+model ClientContact {
+  id        String   @id @default(cuid())
+  clientId  String
+  firstName String
+  lastName  String
+  email     String?
+  phone     String?
+  role      String?
+  isPrimary Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([clientId])
+}
+
+enum ReferrerStatus {
+  ACTIVE
+  INACTIVE
+  ARCHIVED
+}
+
+/// Apporteur d'affaires
+model Referrer {
+  id             String         @id @default(cuid())
+  name           String
+  legalName      String?
+  email          String?
+  phone          String?
+  address        String?
+  city           String?
+  country        String         @default("Sénégal")
+  taxId          String?
+  commissionRate Float? // % commission
+  status         ReferrerStatus @default(ACTIVE)
+  notes          String?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  contracts    Contract[]
+  applications JobApplication[]
+
+  @@index([name])
+  @@index([status])
+  @@index([email])
+}
+
+enum ContractType {
+  SERVICE // Prestation de services numériques
+  REFERRAL // Apporteur d'affaires
+  MAINTENANCE
+  EMPLOYMENT // Contrats de travail (futur)
+}
+
+enum ContractStatus {
+  DRAFT
+  ACTIVE
+  SIGNED
+  EXPIRED
+  TERMINATED
+}
+
+enum ContractSignatureMethod {
+  NONE
+  PHYSICAL
+  ELECTRONIC
+}
+
+model Contract {
+  id        String         @id @default(cuid())
+  reference String         @unique
+  title     String
+  type      ContractType
+  status    ContractStatus @default(DRAFT)
+
+  clientId   String?
+  quoteId    String?       @unique // devis d'origine (bon pour accord)
+  referrerId String? // partie apporteur OU attribution CA
+
+  /// Snapshot partie client / contrepartie (issu du modèle contrat)
+  partyName         String?
+  partyLegalForm    String?
+  partyAddress      String?
+  partyRccm         String?
+  partyNinea        String?
+  partyCni          String? // pièce d'identité (client personne physique)
+  partyRepresentative String?
+  partyPhone        String?
+  partyEmail        String?
+
+  objectDescription String? // Objet / mission
+  referenceDocs     String? // Devis, cahier des charges, bon de commande…
+  amount            Float?
+  currency          String  @default("XOF")
+  validationDays    Int? // ex. 7 ou 14
+
+  startDate DateTime?
+  endDate   DateTime? // échéance
+  signedAt  DateTime? // renseigné uniquement après signature (lien ou physique)
+  signatureMethod ContractSignatureMethod @default(NONE)
+
+  /// Lien de signature électronique client
+  signingToken          String?   @unique
+  signingTokenExpiresAt DateTime?
+  clientSignedAt        DateTime?
+  clientSignerName      String?
+  clientSignatureData   String? // data URL (signature manuscrite)
+
+  templateKey String? // ex. contrat_service
+  notes       String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  client   Client?   @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  quote    Quote?    @relation(fields: [quoteId], references: [id], onDelete: SetNull)
+  referrer Referrer? @relation(fields: [referrerId], references: [id], onDelete: SetNull)
+  invoices  Invoice[]
+  documents GedDocument[]
+  projects  Project[]
+
+  @@index([type])
+  @@index([status])
+  @@index([clientId])
+  @@index([quoteId])
+  @@index([referrerId])
+  @@index([endDate])
+  @@index([reference])
+  @@index([signingToken])
+}
+
+enum QuoteStatus {
+  DRAFT
+  SENT
+  ACCEPTED
+  REJECTED
+  EXPIRED
+  CONVERTED
+}
+
+enum InvoiceStatus {
+  DRAFT
+  SENT
+  PARTIALLY_PAID
+  PAID
+  OVERDUE
+  CANCELLED
+  SUPERSEDED // reconduite vers une facture suivante
+}
+
+enum PaymentMethod {
+  CASH
+  TRANSFER
+  CHECK
+  MOBILE_MONEY
+  CARD
+  OTHER
+}
+
+enum DiscountType {
+  AMOUNT
+  PERCENT
+}
+
+enum DocSignatureMethod {
+  NONE
+  PHYSICAL
+  ELECTRONIC
+}
+
+model Quote {
+  id         String      @id @default(cuid())
+  reference  String      @unique
+  clientId   String
+  title      String
+  status     QuoteStatus @default(DRAFT)
+  issueDate  DateTime    @default(now())
+  validUntil DateTime?
+  currency   String      @default("XOF")
+  applyTax   Boolean     @default(false)
+  taxRate    Float       @default(18)
+  applyDiscount Boolean  @default(false)
+  discountType DiscountType @default(PERCENT)
+  discountValue Float    @default(0)
+  discountAmount Float   @default(0)
+  subtotal   Float       @default(0)
+  taxAmount  Float       @default(0)
+  total      Float       @default(0)
+  notes      String?
+  paymentTerms String?
+  /// Signature client
+  signatureMethod DocSignatureMethod @default(NONE)
+  signedAt   DateTime?
+  signingToken String?   @unique
+  signingTokenExpiresAt DateTime?
+  clientSignerName String?
+  clientSignatureData String?
+  shareToken String?     @unique
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+
+  client   Client       @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  lines    QuoteLine[]
+  invoices Invoice[]
+  contract Contract?
+
+  @@index([clientId])
+  @@index([status])
+  @@index([issueDate])
+  @@index([signingToken])
+  @@index([shareToken])
+}
+
+model QuoteLine {
+  id          String  @id @default(cuid())
+  quoteId     String
+  description String
+  duration    String? // ex. "5 j"
+  quantity    Float   @default(1)
+  unitPrice   Float   @default(0)
+  amount      Float   @default(0)
+  position    Int     @default(0)
+
+  quote Quote @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+
+  @@index([quoteId])
+}
+
+model Invoice {
+  id         String        @id @default(cuid())
+  reference  String        @unique
+  clientId   String
+  quoteId    String?
+  contractId String?
+  /// Facture précédente dont le solde est reconduit
+  previousInvoiceId String?
+  title      String
+  status     InvoiceStatus @default(DRAFT)
+  issueDate  DateTime      @default(now())
+  dueDate    DateTime?
+  currency   String        @default("XOF")
+  applyTax   Boolean       @default(false)
+  taxRate    Float         @default(18)
+  applyDiscount Boolean    @default(false)
+  discountType DiscountType @default(PERCENT)
+  discountValue Float      @default(0)
+  discountAmount Float     @default(0)
+  /// Solde reporté de la facture précédente
+  carriedBalance Float     @default(0)
+  subtotal   Float         @default(0)
+  taxAmount  Float         @default(0)
+  /// Total nouvelles lignes (après remise + TVA)
+  linesTotal Float         @default(0)
+  /// Total général = linesTotal + carriedBalance
+  total      Float         @default(0)
+  amountPaid Float         @default(0)
+  notes      String?
+  paymentTerms String?
+  signatureMethod DocSignatureMethod @default(NONE)
+  signedAt   DateTime?
+  signingToken String?     @unique
+  signingTokenExpiresAt DateTime?
+  clientSignerName String?
+  clientSignatureData String?
+  shareToken String?       @unique
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
+
+  client          Client    @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  quote           Quote?    @relation(fields: [quoteId], references: [id], onDelete: SetNull)
+  contract        Contract? @relation(fields: [contractId], references: [id], onDelete: SetNull)
+  previousInvoice Invoice?  @relation("InvoiceRollover", fields: [previousInvoiceId], references: [id], onDelete: SetNull)
+  nextInvoices    Invoice[] @relation("InvoiceRollover")
+  lines           InvoiceLine[]
+  payments        Payment[]
+
+  @@index([clientId])
+  @@index([quoteId])
+  @@index([contractId])
+  @@index([previousInvoiceId])
+  @@index([status])
+  @@index([issueDate])
+  @@index([dueDate])
+  @@index([signingToken])
+  @@index([shareToken])
+}
+
+model InvoiceLine {
+  id          String  @id @default(cuid())
+  invoiceId   String
+  description String
+  duration    String?
+  quantity    Float   @default(1)
+  unitPrice   Float   @default(0)
+  amount      Float   @default(0)
+  position    Int     @default(0)
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([invoiceId])
+}
+
+model Payment {
+  id        String        @id @default(cuid())
+  invoiceId String
+  amount    Float
+  method    PaymentMethod @default(TRANSFER)
+  paidAt    DateTime      @default(now())
+  reference String?
+  notes     String?
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  invoice Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  receipt Receipt?
+
+  @@index([invoiceId])
+  @@index([paidAt])
+}
+
+model Receipt {
+  id        String   @id @default(cuid())
+  paymentId String   @unique
+  reference String   @unique
+  issuedAt  DateTime @default(now())
+  notes     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([issuedAt])
+}
+
+// ─── Finance / Comptabilité ─────────────────────────────────────────
+
+enum LedgerAccountType {
+  ASSET // Actif (caisse, banque, créances)
+  LIABILITY // Passif
+  EQUITY // Capitaux
+  INCOME // Produits / entrées
+  EXPENSE // Charges / sorties
+}
+
+enum CashAccountKind {
+  CASH // Caisse
+  BANK // Banque
+  MOBILE // Mobile money
+}
+
+enum LedgerEntrySource {
+  MANUAL
+  PAYMENT // Paiement facture (auto)
+  DISBURSEMENT // Décaissement (auto)
+  ADJUSTMENT
+}
+
+enum LedgerEntryStatus {
+  DRAFT
+  POSTED
+  VOID
+}
+
+/// Plan comptable (comptes)
+model LedgerAccount {
+  id          String            @id @default(cuid())
+  code        String            @unique
+  name        String
+  type        LedgerAccountType
+  description String?
+  isActive    Boolean           @default(true)
+  isSystem    Boolean           @default(false)
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  lines LedgerLine[]
+
+  @@index([type])
+  @@index([isActive])
+}
+
+/// Caisses / banques / mobile money
+model CashAccount {
+  id             String         @id @default(cuid())
+  name           String
+  kind           CashAccountKind @default(CASH)
+  currency       String         @default("XOF")
+  openingBalance Float          @default(0)
+  isActive       Boolean        @default(true)
+  notes          String?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  entries LedgerEntry[]
+
+  @@index([kind])
+  @@index([isActive])
+}
+
+/// Écriture comptable (journal)
+model LedgerEntry {
+  id            String            @id @default(cuid())
+  reference     String            @unique
+  date          DateTime          @default(now())
+  label         String
+  status        LedgerEntryStatus @default(POSTED)
+  source        LedgerEntrySource @default(MANUAL)
+  sourceId      String?
+  notes         String?
+  cashAccountId String?
+  createdById   String?
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  cashAccount CashAccount? @relation(fields: [cashAccountId], references: [id], onDelete: SetNull)
+  lines       LedgerLine[]
+
+  @@index([date])
+  @@index([status])
+  @@index([source])
+  @@index([sourceId])
+  @@index([cashAccountId])
+}
+
+model LedgerLine {
+  id        String  @id @default(cuid())
+  entryId   String
+  accountId String
+  label     String?
+  debit     Float   @default(0)
+  credit    Float   @default(0)
+  position  Int     @default(0)
+
+  entry   LedgerEntry   @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  account LedgerAccount @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@index([entryId])
+  @@index([accountId])
+}
+
+// ─── Documents / GED ────────────────────────────────────────────────
+
+enum GedCategory {
+  CONTRACT
+  QUOTE
+  INVOICE
+  HR
+  LEGAL
+  FINANCE
+  OTHER
+}
+
+enum GedDocumentStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+/// Document GED (fichier uploadé, versionné)
+model GedDocument {
+  id          String            @id @default(cuid())
+  title       String
+  category    GedCategory       @default(OTHER)
+  status      GedDocumentStatus @default(ACTIVE)
+  description String?
+  tags        String?
+  clientId    String?
+  contractId  String?
+  createdById String?
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  client   Client?      @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  contract Contract?    @relation(fields: [contractId], references: [id], onDelete: SetNull)
+  versions GedVersion[]
+
+  @@index([category])
+  @@index([status])
+  @@index([clientId])
+  @@index([contractId])
+  @@index([createdAt])
+}
+
+model GedVersion {
+  id           String   @id @default(cuid())
+  documentId   String
+  version      Int
+  fileName     String
+  mimeType     String
+  sizeBytes    Int
+  storagePath  String
+  uploadedById String?
+  createdAt    DateTime @default(now())
+
+  document GedDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@unique([documentId, version])
+  @@index([documentId])
+}
+
+// ─── Projets ────────────────────────────────────────────────────────
+
+enum ProjectStatus {
+  DRAFT
+  ACTIVE
+  ON_HOLD
+  DONE
+  CANCELLED
+}
+
+enum ProjectTaskStatus {
+  TODO
+  IN_PROGRESS
+  DONE
+}
+
+enum ProjectMilestoneStatus {
+  PENDING
+  DONE
+}
+
+model Project {
+  id          String        @id @default(cuid())
+  reference   String        @unique
+  name        String
+  description String?
+  status      ProjectStatus @default(DRAFT)
+  clientId    String?
+  contractId  String?
+  managerId   String?
+  startDate   DateTime?
+  endDate     DateTime?
+  budget      Float?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  client     Client?            @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  contract   Contract?          @relation(fields: [contractId], references: [id], onDelete: SetNull)
+  manager    User?              @relation("ProjectManager", fields: [managerId], references: [id], onDelete: SetNull)
+  members    ProjectMember[]
+  tasks      ProjectTask[]
+  milestones ProjectMilestone[]
+
+  @@index([status])
+  @@index([clientId])
+  @@index([contractId])
+  @@index([managerId])
+}
+
+model ProjectMember {
+  id        String   @id @default(cuid())
+  projectId String
+  userId    String
+  role      String   @default("Membre")
+  createdAt DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, userId])
   @@index([userId])
 }
 
-model PieceComptable {
-  id                String           @id @default(cuid())
-  nomOriginal       String
-  cheminStockage    String
-  /** Contenu binaire (stockage DB sur Vercel / serverless — disque local sinon) */
-  contenu           Bytes?
-  mimeType          String?
-  tailleOctets      Int?
-  typeDocument      String           @default("FACTURE")
-  libelle           String?
-  factureId         String?
-  facture           Facture?         @relation(fields: [factureId], references: [id], onDelete: Cascade)
-  operationId       String?
-  operation         Operation?       @relation(fields: [operationId], references: [id], onDelete: Cascade)
-  operationCaisseId String?
-  operationCaisse   OperationCaisse? @relation(fields: [operationCaisseId], references: [id], onDelete: Cascade)
-  uploadedBy        String?
-  createdAt         DateTime         @default(now())
+model ProjectTask {
+  id          String            @id @default(cuid())
+  projectId   String
+  title       String
+  status      ProjectTaskStatus @default(TODO)
+  assigneeId  String?
+  dueDate     DateTime?
+  position    Int               @default(0)
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
 
-  @@index([factureId])
-  @@index([operationId])
-  @@index([operationCaisseId])
-  @@index([createdAt])
+  project  Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  assignee User?   @relation(fields: [assigneeId], references: [id], onDelete: SetNull)
+
+  @@index([projectId])
+  @@index([status])
+  @@index([assigneeId])
+}
+
+model ProjectMilestone {
+  id        String                  @id @default(cuid())
+  projectId String
+  title     String
+  status    ProjectMilestoneStatus  @default(PENDING)
+  dueDate   DateTime?
+  position  Int                     @default(0)
+  createdAt DateTime                @default(now())
+  updatedAt DateTime                @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@index([status])
 }

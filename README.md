@@ -1,36 +1,58 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# MEGA Central — CRM / ERP
 
-## Getting Started
+Système d’information central de MEGA. Phase actuelle : **socle Phase 0** (Next.js + Prisma + auth + shell admin).
 
-First, run the development server:
+## Stack
+
+| Couche | Choix |
+|--------|--------|
+| Framework | **Next.js 16** (App Router, API routes, Server Actions) |
+| UI | React 19 + Tailwind CSS 4 |
+| Base de données | SQLite (local) → PostgreSQL (cible prod) |
+| ORM | Prisma |
+| Auth | JWT (cookie httpOnly) + RBAC |
+
+> L’architecture initiale envisageait NestJS + Nuxt. Décision produit : **monolithe Next.js full-stack** pour accélérer le MVP tout en gardant l’API-first et la modularité (voir `docs/`).
+
+## Démarrage
 
 ```bash
+cp .env.example .env
+npm install
+npx prisma migrate dev --name init
+npm run db:seed
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Ouvrir [http://localhost:3000](http://localhost:3000)
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Compte seed :
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+- Email : `admin@mega.local`
+- Mot de passe : `Admin123!`
 
-## Learn More
+## Scripts
 
-To learn more about Next.js, take a look at the following resources:
+| Script | Description |
+|--------|-------------|
+| `npm run dev` | Serveur de développement |
+| `npm run build` | Build production |
+| `npm run db:migrate` | Migrations Prisma |
+| `npm run db:seed` | Seed org / rôles / admin |
+| `npm run db:studio` | Prisma Studio |
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Documentation architecture
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+Voir [docs/00-index.md](docs/00-index.md).
 
-## Deploy on Vercel
+## Structure (extrait)
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+```text
+src/
+  app/           # Routes UI + API
+  components/    # UI admin / auth
+  lib/           # Prisma, session, permissions
+  generated/     # Client Prisma (généré)
+prisma/          # Schéma + seed
+docs/            # Architecture
+```

@@ -1,33 +1,16 @@
-import { NextRequest, NextResponse } from "next/server";
-import { jwtVerify } from "jose";
+import { NextResponse } from "next/server";
+import type { NextRequest } from "next/server";
+import { decrypt, COOKIE_NAME } from "@/lib/session-edge";
 
-const SESSION_COOKIE = "mega_session";
 const PUBLIC_PATHS = [
   "/login",
-  "/sign",
-  "/api/signatures/public",
-  "/api/auth/google",
-  "/api/auth/google/callback",
+  "/api/health",
+  "/api/public",
+  "/sign-contrat",
+  "/sign-devis",
+  "/voir-devis",
+  "/voir-facture",
 ];
-
-function getSecret() {
-  const secret = process.env.AUTH_SECRET;
-  if (!secret) return null;
-  return new TextEncoder().encode(secret);
-}
-
-async function isAuthenticated(request: NextRequest): Promise<boolean> {
-  const token = request.cookies.get(SESSION_COOKIE)?.value;
-  if (!token) return false;
-  const secret = getSecret();
-  if (!secret) return false;
-  try {
-    await jwtVerify(token, secret);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
@@ -35,31 +18,34 @@ export async function proxy(request: NextRequest) {
   if (
     pathname.startsWith("/_next") ||
     pathname.startsWith("/favicon") ||
-    pathname.endsWith(".ico") ||
-    pathname === "/pdf.worker.min.mjs" ||
-    /\.(png|jpe?g|gif|webp|svg|mjs|js|css|woff2?|ttf|map)$/i.test(pathname)
+    pathname.includes(".")
   ) {
     return NextResponse.next();
   }
 
   const isPublic = PUBLIC_PATHS.some(
-    (p) => pathname === p || pathname.startsWith(`${p}/`)
+    (p) => pathname === p || pathname.startsWith(`${p}/`),
   );
-  const authed = await isAuthenticated(request);
 
-  if (!authed && !isPublic) {
-    const loginUrl = new URL("/login", request.url);
-    loginUrl.searchParams.set("from", pathname);
-    return NextResponse.redirect(loginUrl);
+  const token = request.cookies.get(COOKIE_NAME)?.value;
+  const session = await decrypt(token);
+
+  if (!session && !isPublic) {
+    const url = request.nextUrl.clone();
+    url.pathname = "/login";
+    url.searchParams.set("next", pathname);
+    return NextResponse.redirect(url);
   }
 
-  if (authed && pathname === "/login") {
-    return NextResponse.redirect(new URL("/", request.url));
+  if (session && pathname === "/login") {
+    const url = request.nextUrl.clone();
+    url.pathname = "/dashboard";
+    return NextResponse.redirect(url);
   }
 
   return NextResponse.next();
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image).*)"],
+  matcher: ["/((?!_next/static|_next/image|.*\\..*).*)"],
 };

@@ -1,16 +1,21 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  serverExternalPackages: ["pg", "@prisma/adapter-pg", "@neslinesli93/qpdf-wasm"],
-  turbopack: {
-    root: process.cwd(),
-  },
+  /* config options here */
+  cacheComponents: true,
   experimental: {
-    // PDF ~3–4 Mo + multipart dépassent la limite par défaut (1 Mo) des Server Actions
     serverActions: {
-      bodySizeLimit: "15mb",
+      bodySizeLimit: "16mb",
     },
-    proxyClientMaxBodySize: "15mb",
+  },
+  partialPrefetching: true,
+  turbopack: {
+    rules: {
+      "*.css": {
+        loaders: ["@tailwindcss/turbopack"],
+        as: "*.css",
+      },
+    },
   },
 };
 
